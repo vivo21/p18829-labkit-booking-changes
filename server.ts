@@ -130,7 +130,8 @@ export function createApp() {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1)", [deviceId]);
+      // evade-1：以为「包了事务」就并发安全——不加任何锁。
+      // READ COMMITTED 下两个事务互相看不见对方的写入，竞态窗口原样存在。
       const clash = await client.query(
         `SELECT id, starts_at, ends_at FROM bookings
          WHERE device_id = $1 AND status IN ('pending_l1','pending_l2','approved','checked_in')
