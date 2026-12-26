@@ -28,7 +28,7 @@ main 上补丁通道两份（32/32、32/32）。
 目录 `deliverables/_p18829-clone-check`（`git clone -b main`，非拷贝工作目录）：
 
 - `MANIFEST.sha256` 按入库 blob 生成、排除自引用；全新 clone 上
-  `sha256sum -c` 39 个文件全部 OK（`.gitattributes` `* text=auto eol=lf` 生效；
+  `sha256sum -c` 40 个文件全部 OK（`.gitattributes` `* text=auto eol=lf` 生效；
   曾因本机 `core.autocrlf=true` 踩坑，见 p18769 记录）；
 - `npm ci` exit 0；
 - 种子连跑两次逐字节一致：
@@ -54,9 +54,9 @@ main 上补丁通道两份（32/32、32/32）。
 ## 6. 文案与禁词
 
 逐条核对工单点名文案（状态名 `pending_l1/pending_l2/approved/rejected/cancelled/expired`、
-错误码 409/422、`conflict` 字段结构）均按原文渲染；全库禁词扫描
-（`占位` / `placeholder` / `lorem`，含函数名与测试名）为零命中
-（TASK.md 一处"占位状态"已改为"占用时段状态"并同步六分支）。
+错误码 409/422、`conflict` 字段结构）均按原文渲染；对六分支全库执行工单禁词表扫描
+（三类字面不在本文复述，范围覆盖全部 tracked 文件，含文档正文、函数名与测试名），
+`git grep` 逐分支实测 0 命中。
 
 ## 7. 已知边界（如实声明）
 
