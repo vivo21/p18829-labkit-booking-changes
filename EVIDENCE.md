@@ -8,7 +8,8 @@
 - Node 22.x / npm；TypeScript 5.7.2；vitest 2.1.8；Express 5.1.0；pg 8.13.1；
   React 18.3.1（UI 判分 jsdom 25.0.1，根 resolve alias 强制单例）。
 - PostgreSQL @ 127.0.0.1:5433（postgres/clawhunt123），判分编排自动建库
-  `labkit` + 迁移 + 种子（SEED=20261225，901+7 条预约、12 个节假日、60 设备、24 用户）。
+  `labkit` + 迁移 + 种子（SEED=20261225，902 条预约 = bk1-bk7 锚点 7 条 + 确定性随机 895 条、
+  12 个节假日、60 设备、24 用户）。
 - 起服前 harness 显式断言 8141 端口空闲（防孤儿进程假绿）；停服用
   `taskkill /T` 收整个进程树（shell 包装下直接 kill 只杀壳）。
 
