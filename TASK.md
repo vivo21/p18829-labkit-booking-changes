@@ -86,7 +86,7 @@ schedules / holidays。
 
 ## 计费与状态口径（判分契约）
 
-- 生效占位状态集：pending_l1, pending_l2, approved, checked_in（冲突判定按此集）。
+- 占用时段的状态集：pending_l1, pending_l2, approved, checked_in（冲突判定按此集）。
 - 终态：rejected, cancelled, expired。
 - 单笔预约：下单即扣 `cost = 小时数 × hourly_cost`；取消/驳回/过期返还。
 - 排期批量子预约：记录 cost 但批量下发不落扣（不计入 credit 守恒断言的
