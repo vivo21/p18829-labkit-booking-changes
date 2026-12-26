@@ -12,8 +12,8 @@ React 18 前端。平台**只实现到轮次零 + 轮次一大部分**，现在�
 ## 分支与交付形态
 
 - `main`：初始 workspace（带缺陷的服务端与前端）＋判分器 `verifier/`。
-  判分基线：32 例中 20 红 / 13+... 见 `evidence/baseline-results.json`
-  （实际 20 红 / 12 绿，红集见 EVIDENCE.md 的归因表）。
+  判分基线：32 例中 20 红 / 12 绿（清单见 `evidence/baseline-results.json`，
+  红集归因见 EVIDENCE.md 的归因表）。
 - 你需要在 `main` 基础上完成全部三轮变更（参考解见 `solution-ref`，
   第二正确实现见 `alt-ref`，两者判分均 32/32）。
 - `evade-1/2/3` 是「半吊子修复」样本，用于验证判分器能抓住规避：
