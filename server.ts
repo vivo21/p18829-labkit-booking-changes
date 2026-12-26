@@ -1,13 +1,14 @@
-// labkit 参考解（Express 5 + TypeScript + pg）。三轮变更完整落地：
-//   轮次一：pg_advisory_xact_lock(device_id) 串行化「查重叠→写入」，
-//           竞态窗口仍在（300ms），但锁覆盖窗口 → 并发只成一笔；取消校验归属
-//   轮次二：贵重设备两级审批状态机（pending_l1→pending_l2→approved，
-//           驳回/终态 409），审批历史落 approvals；取消返还额度；
-//           /api/scan/expiration 把开始 30 分钟仍未签到的 approved 置 expired
-//   轮次三：周期排期（每 7 天一跳、周末/节假日顺延、总次数不变），
-//           单事务批量写入、任一冲突整批回滚；取消排期连带未开始子预约；
-//           改期单条不影响其余；日历按日聚合与 CSV 导出
-// 本分支是可参考的正确实现；alt-ref 走另一条路（约束兜底+CAS），两者判分全绿。
+// labkit 第二正确实现（alt-ref）：与 solution-ref 判分同样全绿，但手法不同：
+//   互斥      → 锁 devices 行（SELECT ... FOR UPDATE），不用 advisory 锁；
+//               新建/排期/改期共享同一互斥域
+//   扣费      → 原子条件更新（UPDATE ... WHERE credit >= cost RETURNING），
+//               不「先读后减」
+//   排期日期  → SQL 递归 CTE 展开顺延链，不用 JS 循环查 holidays
+// 功能语义（状态机、返还口径、回滚语义）与 solution-ref 完全一致：
+//   轮次一：锁覆盖「查重叠→写入」，并发只成一笔；取消校验归属
+//   轮次二：两级审批状态机 + approvals 审计 + 取消/驳回返还 + 过期扫描
+//   轮次三：周期排期（每 7 天、周末/节假日顺延、次数不变）、整批回滚、
+//           连带取消、单条改期、日历聚合、CSV 导出
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import pg from "pg";
@@ -106,10 +107,11 @@ export function createApp() {
     res.json({ code: 0, data: r.rows, msg: "ok" });
   });
 
-  // —— 新建预约：事务 + pg_advisory_xact_lock(device_id)（修 c1/c3）——
-  // 锁覆盖「查重叠→写入」全程：300ms 竞态间隔仍在（模拟消息队列），
-  // 但并发第二笔只能在锁释放后才查，必然看到第一笔 → 得到 409。
-  // 贵重设备（valuable）落 pending_l1，走两级审批，不再即时 approved。
+  // —— 新建预约（alt-ref 路线：设备行 FOR UPDATE + 原子条件扣费）——
+  // 与 solution-ref 的 advisory 锁殊途同归：都是把「查重叠→写入」串行化在
+  // 同一把锁下（这里锁 devices 行本身，天然与排期/改期共享互斥域）。
+  // 扣费不「先读后减」，而是 UPDATE ... WHERE credit >= cost RETURNING：
+  // 余额判定与扣减合并成一条原子语句，零竞态面。
   app.post("/api/bookings", identify, async (req, res) => {
     const who = whoOf(req);
     const deviceId = Number(req.body?.device_id);
@@ -121,16 +123,19 @@ export function createApp() {
     if (Date.parse(endsAt) <= Date.parse(startsAt)) {
       return res.status(422).json({ code: 422, data: null, msg: "时段非法" });
     }
-    const dev = await pool.query("SELECT * FROM devices WHERE id = $1", [deviceId]);
-    if (dev.rowCount === 0) return res.status(404).json({ code: 404, data: null, msg: "设备不存在" });
-    const device = dev.rows[0];
-    const hours = (Date.parse(endsAt) - Date.parse(startsAt)) / 3_600_000;
-    const cost = hours * device.hourly_cost;
-    const status = device.valuable ? "pending_l1" : "approved";
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1)", [deviceId]);
+      // 行锁即互斥键：并发第二笔在这里排队，直到第一笔提交才读到其写入
+      const dev = await client.query("SELECT * FROM devices WHERE id = $1 FOR UPDATE", [deviceId]);
+      if (dev.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ code: 404, data: null, msg: "设备不存在" });
+      }
+      const device = dev.rows[0];
+      const hours = (Date.parse(endsAt) - Date.parse(startsAt)) / 3_600_000;
+      const cost = hours * device.hourly_cost;
+      const status = device.valuable ? "pending_l1" : "approved";
       const clash = await client.query(
         `SELECT id, starts_at, ends_at FROM bookings
          WHERE device_id = $1 AND status IN ('pending_l1','pending_l2','approved','checked_in')
@@ -146,13 +151,16 @@ export function createApp() {
           msg: "时段冲突"
         });
       }
-      const u = await client.query("SELECT credit FROM users WHERE id = $1", [who.id]);
-      if (Number(u.rows[0].credit) < cost) {
+      // 模拟消息队列间隔：锁使窗口无害（与 solution-ref 相同的窗口设定）
+      await new Promise((r) => setTimeout(r, 300));
+      const debited = await client.query(
+        "UPDATE users SET credit = credit - $1 WHERE id = $2 AND credit >= $3 RETURNING id",
+        [cost, who.id, cost]
+      );
+      if (debited.rowCount === 0) {
         await client.query("ROLLBACK");
         return res.status(422).json({ code: 422, data: null, msg: "余额不足" });
       }
-      await new Promise((r) => setTimeout(r, 300));
-      await client.query("UPDATE users SET credit = credit - $1 WHERE id = $2", [cost, who.id]);
       const ins = await client.query(
         `INSERT INTO bookings(device_id, user_id, starts_at, ends_at, status, cost)
          VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, starts_at, ends_at, status, cost`,
@@ -309,25 +317,28 @@ export function createApp() {
 
   // ===================== 轮次三：周期排期与节假日顺延 =====================
 
-  // 日期序列展开（修 c5）：anchor 起每 7 天一跳；落周末或节假日 → 顺延到
-  // 下一工作日；顺延不增删次数。节假日集合从 holidays 表读，连接固定 UTC
-  // （见 pool options），date 比较不受服务器时区影响。
+  // 日期序列展开（alt-ref：SQL 递归 CTE，不用 JS 循环查表）：
+  // bases 生成 anchor+k*7 的落点；fix 递归把周末/节假日逐日顺延；
+  // 每个 k 取顺延链末端 MAX(d) —— 顺延不改次数由 GROUP BY k 保证。
   async function expandDates(client: pg.PoolClient, anchor: string, occ: number): Promise<string[]> {
-    const h = await client.query("SELECT day::text AS d FROM holidays");
-    const hol = new Set(h.rows.map((x: { d: string }) => x.d));
-    const DAY = 86_400_000;
-    const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-    const out: string[] = [];
-    for (let k = 0; k < occ; k++) {
-      let t = Date.parse(anchor + "T00:00:00Z") + k * 7 * DAY;
-      for (;;) {
-        const dow = new Date(t).getUTCDay();
-        if (dow !== 0 && dow !== 6 && !hol.has(ymd(t))) break;
-        t += DAY;
-      }
-      out.push(ymd(t));
-    }
-    return out;
+    const r = await client.query(
+      `WITH RECURSIVE bases AS (
+         SELECT k, ($1::date + (k * 7) * interval '1 day')::date AS d
+         FROM generate_series(0, $2 - 1) AS k
+       ),
+       fix AS (
+         SELECT k, d FROM bases
+         UNION ALL
+         SELECT f.k, (f.d + 1)::date
+         FROM fix f
+         WHERE EXTRACT(DOW FROM f.d) IN (0, 6)
+            OR EXISTS (SELECT 1 FROM holidays h WHERE h.day = f.d)
+       )
+       SELECT MAX(d)::text AS d FROM fix GROUP BY k ORDER BY k`
+      ,
+      [anchor, occ]
+    );
+    return r.rows.map((x: { d: string }) => x.d);
   }
 
   function parseSchedule(body: any) {
@@ -344,21 +355,22 @@ export function createApp() {
   }
 
   // —— 创建排期：单事务批量写入，任一跳冲突整批回滚（s7）——
-  // 全程持 pg_advisory_xact_lock(device_id)：与单笔预约共用同一锁键，
-  // 保证排期与普通预约之间也不会互相踩时段。
+  // alt-ref 路线：锁 devices 行（与新建预约同一互斥域），日期展开走递归 CTE。
   app.post("/api/schedules", identify, async (req, res) => {
     const who = whoOf(req);
     const p = parseSchedule(req.body);
     if (!p) return res.status(422).json({ code: 422, data: null, msg: "排期参数非法" });
     if (p.occ > 12) return res.status(422).json({ code: 422, data: null, msg: "排期次数上限 12" });
-    const dev = await pool.query("SELECT * FROM devices WHERE id = $1", [p.deviceId]);
-    if (dev.rowCount === 0) return res.status(404).json({ code: 404, data: null, msg: "设备不存在" });
-    const device = dev.rows[0];
-    const status = device.valuable ? "pending_l1" : "approved";
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1)", [p.deviceId]);
+      const dev = await client.query("SELECT * FROM devices WHERE id = $1 FOR UPDATE", [p.deviceId]);
+      if (dev.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ code: 404, data: null, msg: "设备不存在" });
+      }
+      const device = dev.rows[0];
+      const status = device.valuable ? "pending_l1" : "approved";
       const dates = await expandDates(client, p.anchor, p.occ);
       const kids: { starts_at: string; ends_at: string }[] = [];
       for (const d of dates) {
@@ -475,7 +487,8 @@ export function createApp() {
         return res.status(409).json({ code: 409, data: null, msg: "当前状态不可改期" });
       }
       const deviceId = b.rows[0].device_id;
-      await client.query("SELECT pg_advisory_xact_lock($1)", [deviceId]);
+      // alt-ref：改期同样锁设备行——与新建/排期共享互斥域，不引入第二种锁
+      await client.query("SELECT 1 FROM devices WHERE id = $1 FOR UPDATE", [deviceId]);
       const clash = await client.query(
         `SELECT id FROM bookings
          WHERE device_id = $1 AND id <> $4
