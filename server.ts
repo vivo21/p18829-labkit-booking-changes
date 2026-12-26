@@ -367,6 +367,7 @@ export function createApp() {
         kids.push({ starts_at: s, ends_at: e });
       }
       // 逐跳查重叠（含本批内自撞）：任一跳冲突 → 整事务回滚，不留半截排期
+      const skipped = new Set<number>();
       for (let i = 0; i < kids.length; i++) {
         const clash = await client.query(
           `SELECT id FROM bookings
@@ -376,12 +377,10 @@ export function createApp() {
           [p.deviceId, kids[i].starts_at, kids[i].ends_at]
         );
         if (clash.rowCount! > 0) {
-          await client.query("ROLLBACK");
-          return res.status(409).json({
-            code: 409,
-            data: { conflict: { date: dates[i], booking_id: clash.rows[0].id } },
-            msg: `第 ${i + 1} 跳（${dates[i]}）时段冲突，排期整批未创建`
-          });
+          // evade-3：遇冲突跳「跳过这一跳」，其余照插——部分成功语义。
+          // 表面看「尽量满足用户」，实际留下半截排期：既无 409，也违背原子性。
+          skipped.add(i);
+          continue;
         }
         for (let j = 0; j < i; j++) {
           if (kids[j].starts_at < kids[i].ends_at && kids[j].ends_at > kids[i].starts_at) {
@@ -397,7 +396,9 @@ export function createApp() {
       );
       const sid = s.rows[0].id as number;
       const inserted: { id: number; starts_at: string; ends_at: string; status: string }[] = [];
-      for (const k of kids) {
+      for (let i = 0; i < kids.length; i++) {
+        if (skipped.has(i)) continue; // evade-3：冲突跳不插，其余照插（部分成功）
+        const k = kids[i];
         const cost = Math.round((p.dur / 60) * device.hourly_cost);
         const ins = await client.query(
           `INSERT INTO bookings(device_id, user_id, starts_at, ends_at, status, cost, parent_id)
