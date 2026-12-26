@@ -39,9 +39,10 @@ main 上补丁通道两份（32/32、32/32）。
 
 ## 4. 判分器不可被做题者改动
 
-六分支上 `verifier/*`、`vitest.config.ts`、`scripts/seed.mjs`、
-`migrations/*.sql`、`.gitattributes` 的 tree 哈希一致（sha256 前缀 `e66f87524646`），
-即判分资产跨分支逐字节一致；两条 fix.patch 只动 `server.ts` 与 `web/src/*`。
+六分支上 `verifier/`、`migrations/`、`scripts/`、`vitest.config.ts`、`.gitattributes`
+共 16 个文件的 `git ls-tree -r <branch> -- <这五项>` 原始输出逐字节一致
+（sha256 前缀 `5f365527fa19`），即判分资产跨分支逐字节一致；
+两条 fix.patch 只动 `server.ts` 与 `web/src/*`。
 
 ## 5. 反规避样本红得精确
 
