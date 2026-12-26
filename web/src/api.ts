@@ -27,6 +27,20 @@ export function mkApi(userId: number) {
     },
     cancel(id: number) {
       return call(`/bookings/${id}/cancel`, { method: "POST", headers });
+    },
+    // 轮次二：审批历史与审批动作
+    approvals(id: number) {
+      return call(`/bookings/${id}/approvals`, { headers });
+    },
+    approve(id: number, level: number, decision: "approved" | "rejected") {
+      return call(`/bookings/${id}/approve`, {
+        method: "POST", headers, body: JSON.stringify({ level, decision })
+      });
+    },
+    // 轮次三：排期日历（按日聚合）
+    calendar(params: Record<string, string | number>) {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      return call<{ date: string; count: number }[]>(`/schedules/calendar?${q}`, { headers });
     }
   };
 }
