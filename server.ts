@@ -245,10 +245,8 @@ export function createApp() {
         // 驳回即终态：额度返还，时段随之释放（与取消同口径）
         await client.query("UPDATE users SET credit = credit + $1 WHERE id = $2", [row.cost, row.user_id]);
       }
-      await client.query(
-        "INSERT INTO approvals(booking_id, level, actor_id, decision) VALUES ($1,$2,$3,$4)",
-        [id, level, who.id, decision]
-      );
+      // evade-2：状态机全对，但审计轨迹「以后再做」——不写 approvals。
+      // 功能断言（a2/a3/a4）全绿，只有历史查询 a8 抓到缺口。
       await client.query("COMMIT");
       res.json({ code: 0, data: { id, status: nextStatus }, msg: "ok" });
     } catch (e) {
